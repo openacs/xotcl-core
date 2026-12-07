@@ -2,7 +2,7 @@ ad_page_contract {
   Show an XOTcl class or object
 
   @param as_img do NOT include svg content in the HTML rendering
-  @param engine Diagram renderer: dot (default) or d2
+  @param engine Diagram renderer: dot (default when available), or d2
 
   @author Gustaf Neumann
 
@@ -93,13 +93,23 @@ set dimensional_slider [ad_dimensional {
 }]
 
 
+# Prefer DOT when installed; use D2 by default on D2-only installations.
+set dot_available [expr {[util::which dot] ne ""}]
+set d2_available [expr {[util::which d2] ne ""}]
+if {"engine" ni $keys && !$dot_available && $d2_available} {
+  set engine d2
+}
+
 # Use the site's dimensional control renderer and retain the current query.
-set engine_slider [ad_dimensional {
-  {engine "Engine:" dot {
-    {dot "DOT"}
-    {d2 "D2"}
-  }}
-}]
+set engine_slider ""
+if {$dot_available && $d2_available} {
+  set engine_slider [ad_dimensional {
+    {engine "Engine:" dot {
+      {dot "DOT"}
+      {d2 "D2"}
+    }}
+  }]
+}
 
 nsf::proc local_api_documentation {{-proc_type scripted} show_methods scope object kind method} {
   set proc_index [::xo::api proc_index $scope $object $kind $method]

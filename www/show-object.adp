@@ -84,9 +84,11 @@ dd {margin-left: 2em;}
 <div>
 @dimensional_slider;noquote@
 </div>
+<if @engine_slider@ not nil>
 <div class="xotcl-engine-control">
 @engine_slider;noquote@
 </div>
+</if>
 </div>
 <hr>
 
