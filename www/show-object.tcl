@@ -2,6 +2,7 @@ ad_page_contract {
   Show an XOTcl class or object
 
   @param as_img do NOT include svg content in the HTML rendering
+  @param engine Diagram renderer: dot (default) or d2
 
   @author Gustaf Neumann
 
@@ -12,6 +13,7 @@ ad_page_contract {
   {show_source:range(0|1),notnull 0}
   {show_variables:range(0|1),notnull 0}
   {as_img:boolean,notnull 0}
+  {engine:oneof(dot|d2),notnull dot}
   {with_children:boolean,notnull 0}
   {with_instances:boolean,notnull 0}
   {with_instance_relations:boolean,notnull 0}
@@ -90,6 +92,14 @@ set dimensional_slider [ad_dimensional {
   }
 }]
 
+
+# Use the site's dimensional control renderer and retain the current query.
+set engine_slider [ad_dimensional {
+  {engine "Engine:" dot {
+    {dot "DOT"}
+    {d2 "D2"}
+  }}
+}]
 
 nsf::proc local_api_documentation {{-proc_type scripted} show_methods scope object kind method} {
   set proc_index [::xo::api proc_index $scope $object $kind $method]
@@ -422,7 +432,14 @@ if {$isclass && $with_instances} {
 #
 # "as_img" true means: do not include SVG in the code.
 #
-if {!$as_img} {
+set diagram_error ""
+set svg ""
+set graph_format [expr {$engine eq "d2" ? "svg" : "png"}]
+set class_graph_url [export_vars -base show-class-graph {
+  {classes $class_hierarchy} documented_only hide_methods with_children
+  with_instance_relations {current_object $object} engine {format $graph_format}
+}]
+if {!$as_img && $engine eq "dot"} {
   #
   # Construct the dot code from the provided classes as embedded svg
   # code.
@@ -440,6 +457,29 @@ if {!$as_img} {
     svg g a:link {text-decoration: none;}
     div.inner svg {width: 100%; margin: 0 auto;}
   } $dot_code]
+} elseif {!$as_img} {
+  if {[catch {
+    set d2_code [::xo::d2code -with_children $with_children \
+                     -with_instance_relations $with_instance_relations \
+                     -omit_base_classes 0 -current_object $object \
+                     -documented_methods $documented_only -hide_methods $hide_methods \
+                     $class_hierarchy]
+    set svg [util::inline_svg_from_diagram -engine d2 -layout elk $d2_code]
+    # Preserve the renderer's text size. D2 has a nested SVG; give only
+    # the outer viewport its natural dimensions and scroll wide diagrams.
+    if {[regexp {<svg[^>]*viewBox="([^"]+)"} $svg . diagram_viewbox]} {
+      lassign $diagram_viewbox diagram_x diagram_y diagram_w diagram_h
+      if {[string is double -strict $diagram_w] && [string is double -strict $diagram_h]
+          && $diagram_w > 0 && $diagram_h > 0} {
+        regsub {<svg } $svg "<svg width='${diagram_w}' height='${diagram_h}' " svg
+      }
+    }
+    set svg [string map [list "<div class='inner'>" \
+                    "<div class='inner xotcl-d2'>"] $svg]
+  } message]} {
+    ns_log warning "show-object: D2 diagram failed: $message"
+    set diagram_error "The D2 diagram could not be rendered. Check the server's D2 installation, or use engine=dot."
+  }
 }
 
 if {$isclass} {

@@ -222,6 +222,127 @@ namespace eval ::xo {
 }"
     }
 
+    ad_proc -private d2quote {value} {
+        Quote a literal D2 identifier or label, including namespace separators.
+    } {
+        return \"[string map {\\ \\\\ \" \\\" \n \\n \r \\r \t \\t} $value]\"
+    }
+
+    ad_proc -private d2code {
+        {-with_children 0}
+        {-with_instance_relations 0}
+        {-omit_base_classes 1}
+        {-documented_methods 1}
+        {-hide_methods 1}
+        {-current_object ""}
+        things
+    } {
+        Generate D2 for the same object relationships and method filters as
+        dotcode. Synthetic node identifiers keep Tcl names out of D2 paths.
+        Class links retain engine=d2. The table shape uses less row padding than
+        the class shape; method names retain parentheses. Empty row types avoid
+        inventing static types for Tcl attributes and methods.
+    } {
+        set selected {}
+        set nodes {}
+        set edges {}
+        foreach e [lsort -unique $things] {
+            if {![::nsf::is object $e] || ($omit_base_classes && [::nsf::is baseclass $e])} {continue}
+            lappend selected $e
+            dict set nodes $e 1
+        }
+        foreach e $selected {
+            if {[::nsf::is class $e]} {
+                foreach sc [::apidoc::get_object_property $e superclass] {
+                    if {$omit_base_classes && [::nsf::is baseclass $sc]} {continue}
+                    if {$sc in $selected || $sc ne "::nx::Object"} {
+                        dict set nodes $sc 1
+                        dict set edges [list inheritance $e $sc] 1
+                    }
+                }
+                foreach mixin [::apidoc::get_object_property $e instmixin] {
+                    dict set nodes $mixin 1
+                    dict set edges [list instmixin $mixin $e] 1
+                }
+            }
+            foreach mixin [::apidoc::get_object_property $e mixin] {
+                dict set nodes $mixin 1
+                dict set edges [list mixin $mixin $e] 1
+            }
+            if {$with_children} {
+                foreach child [$e info children] {
+                    if {$child in $selected} {dict set edges [list child $child $e] 1}
+                }
+            }
+            if {$with_instance_relations} {
+                set class [$e info class]
+                if {!$omit_base_classes || ![::nsf::is baseclass $class]} {
+                    dict set nodes $class 1
+                    dict set edges [list instance $e $class] 1
+                }
+            }
+        }
+        set ids {}
+        # Table member text is theme-controlled, not style.font-color.
+        set result "direction: up\nvars: \{d2-config: \{theme-overrides: \{B2: \"#253247\"\}\}\}\n"
+        foreach e [lsort [dict keys $nodes]] {
+            set id n[dict size $ids]
+            dict set ids $e $id
+            set url [export_vars -base show-object {{object $e} {engine d2}}]
+            append result "$id: [d2quote $e] \{\n  link: [d2quote $url]\n  style.font-size: 12\n"
+            if {[::nsf::is class $e]} {
+                # D2 table shapes use fill for the header/border and stroke
+                # for the body background. Keep both text regions readable.
+                append result "  shape: sql-table\n  style.fill: \"#e8edf2\"\n  style.stroke: \"#ffffff\"\n  style.font-color: \"#20252b\"\n"
+                if {$e in $selected} {
+                    foreach slot [$e info slots] {
+                        set name ""
+                        catch {set name [$slot name]}
+                        if {$name ne ""} {append result "  [d2quote $name]: \"\"\n"}
+                    }
+                    if {!$hide_methods} {
+                        set methods {}
+                        dot_append_method -documented_methods $documented_methods $e methods proc
+                        dot_append_method -documented_methods $documented_methods $e methods instproc
+                        dot_append_method -documented_methods $documented_methods $e methods instforward
+                        foreach method [lsort -unique $methods] {
+                            if {[string match {&rarr; *} $method]} {
+                                set method "\u2192 [string range $method 7 end]"
+                            }
+                            append result "  [d2quote ${method}()]: \"\"\n"
+                        }
+                    }
+                }
+            } else {
+                append result "  shape: oval\n"
+            }
+            if {$e eq $current_object} {
+                append result "  style.fill: \"#fff8dc\"\n  style.stroke: \"#fffef9\"\n  style.font-color: \"#4a3d2c\"\n  style.stroke-width: 2\n"
+            }
+            append result "\}\n"
+        }
+        foreach edge [dict keys $edges] {
+            lassign $edge kind from to
+            append result "[dict get $ids $from] -> [dict get $ids $to]: \{\n"
+            switch -- $kind {
+                inheritance {
+                    append result "  target-arrowhead.shape: triangle\n  target-arrowhead.style.filled: false\n"
+                }
+                instmixin - mixin {
+                    append result "  label: $kind\n  style.stroke: \"#8b2252\"\n  style.stroke-dash: 5\n  target-arrowhead.shape: arrow\n"
+                }
+                child {
+                    append result "  style.stroke: pink\n  style.stroke-dash: 3\n  target-arrowhead.shape: diamond\n"
+                }
+                instance {
+                    append result "  label: \"instance of\"\n  style.stroke: blue\n  style.stroke-dash: 3\n"
+                }
+            }
+            append result "\}\n"
+        }
+        return $result
+    }
+
 }
 
 ::xo::library source_dependent
