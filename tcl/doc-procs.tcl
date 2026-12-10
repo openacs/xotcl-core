@@ -46,23 +46,36 @@ namespace eval ::xo {
     }
 
     ad_proc -private dotclass {{-is_focus 0} {-hide_methods 1} {-documented_methods 1} e} {
+        Render a class as a linked DOT table with name, slots and methods.
+        HTML-like labels avoid Graphviz record-shape failures on labeled
+        mixin edges between nodes on the same rank.
+
+        @param is_focus Highlight the current class.
+        @param hide_methods Omit the methods compartment contents.
+        @param documented_methods Include only documented methods.
+        @param e Class to render.
+        @return DOT node definition.
     } {
-        set definition ""
+        set table_style {COLOR="black" BORDER="1"}
         if {$is_focus} {
-            set style "style=filled,penwidth=1.5,color=bisque4,fillcolor=beige,"
-        } else {
-            set style ""
+            set table_style {COLOR="bisque4" BGCOLOR="beige" BORDER="2"}
         }
         set url [export_vars -base show-object {{object $e}}]
-        append definition "[dotquote $e] \[${style}URL=\"$url\",label=\"\{$e|"
+        set definition "[dotquote $e] \[shape=plain,URL=\"$url\",label=<"
+        append definition "<TABLE CELLBORDER=\"0\" CELLSPACING=\"0\" CELLPADDING=\"3\" $table_style>"
+        append definition "<TR><TD>[ns_quotehtml $e]</TD></TR><HR/>"
+        set slots ""
         foreach slot [$e info slots] {
             set name ""
-            catch {set name $slot name}
+            catch {set name [$slot name]}
             if {$name ne ""} {
-                append definition "[$slot name]\\l"
+                append slots "[ns_quotehtml $name]<BR ALIGN=\"LEFT\"/>"
             }
         }
-        append definition "|"
+        if {$slots eq ""} {
+            set slots " "
+        }
+        append definition "<TR><TD ALIGN=\"LEFT\">$slots</TD></TR><HR/>"
         ::xo::api scope_from_object_reference scope e
         set methods [list]
         if {!$hide_methods} {
@@ -70,10 +83,18 @@ namespace eval ::xo {
             dot_append_method -documented_methods $documented_methods $e methods instproc
             dot_append_method -documented_methods $documented_methods $e methods instforward
         }
+        set method_lines ""
         foreach method [lsort $methods] {
-            append definition "$method\\l"
+            if {[string match {&rarr; *} $method]} {
+                set method "\u2192 [string range $method 7 end]"
+            }
+            append method_lines "[ns_quotehtml $method]<BR ALIGN=\"LEFT\"/>"
         }
-        append definition "\}\"\];\n"
+        if {$method_lines eq ""} {
+            set method_lines " "
+        }
+        append definition "<TR><TD ALIGN=\"LEFT\">$method_lines</TD></TR></TABLE>>\];\n"
+        return $definition
     }
 
     ad_proc -private dotobject {e} {
@@ -209,7 +230,7 @@ namespace eval ::xo {
         return "digraph {
    dpi = $dpi;
    rankdir = BT;
-   node \[$font shape=record\]; $tclasses
+   node \[$font shape=box\]; $tclasses
    edge \[arrowhead=empty\]; $superclasses
    node \[fontcolor=$imcolor, color=$imcolor, style=filled, fillcolor=bisque\]; $tmclasses
    node \[fontcolor=blue, color=blue, style=filled, fillcolor=darkslategray2\]; $ticlasses
