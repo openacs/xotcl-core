@@ -123,7 +123,9 @@ Class create ::xotcl::THREAD \
 
 ::xotcl::THREAD instproc init cmd {
   if {$cmd eq "-noinit"} {return}
-  #ns_log notice "+++ THREAD cmd='$cmd', epoch=[ns_ictl epoch]"
+  # The controller may already hold an initializer from the old blueprint.
+  # Build a fresh script so reload never replays the previous definition.
+  set :initcmd {}
   if {![ns_ictl epoch]} {
     #ns_log notice "--THREAD init [self] no epoch"
 
@@ -159,11 +161,16 @@ Class create ::xotcl::THREAD \
   :log "recreating [self] $obj, tid [$obj exists tid]"
   if {![string match "::*" $obj]} { set obj ::$obj }
   $obj set recreate 1
+  # The inherited recreation already calls init with the new definition.
   next
-  $obj init [lindex $args 0]
   if {[nsv_exists [self] $obj] && [$obj exists initcmd]} {
     set tid [nsv_get [self] $obj]
-    ::thread::send $tid [$obj set initcmd]
+    if {$tid eq [::thread::id]} {
+      # A synchronous self-send must not dispatch other work during reload.
+      ::thread::send -head $tid [$obj set initcmd]
+    } else {
+      ::thread::send $tid [$obj set initcmd]
+    }
     $obj set tid $tid
     :log "+++ content of thread $obj ($tid) redefined"
   }
@@ -248,7 +255,7 @@ ad_proc -private ::xo::thread_shutdown {registry obj tid} {
       if {$async} {
         return [::thread::send -async $tid $args]
       }
-      return [::thread::send $tid $args]
+      return [::thread::send -head $tid $args]
     }
     # lazy creation of a new slave thread
 
@@ -315,6 +322,10 @@ ad_proc -private ::xo::thread_shutdown {registry obj tid} {
   }
   if {$async} {
     return [thread::send -async $tid $args]
+  } elseif {[info exists ::xotcl::currentThread] && $tid eq [::thread::id]} {
+    # A synchronous Thread self-send normally drains queued events first.
+    # Run the command directly in the current event instead.
+    return [thread::send -head $tid $args]
   } else {
     return [thread::send $tid $args]
   }
