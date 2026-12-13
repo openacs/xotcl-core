@@ -165,14 +165,33 @@ Class create ::xotcl::THREAD \
   next
   if {[nsv_exists [self] $obj] && [$obj exists initcmd]} {
     set tid [nsv_get [self] $obj]
+    set script [$obj set initcmd]
+    set send [list ::thread::send]
     if {$tid eq [::thread::id]} {
       # A synchronous self-send must not dispatch other work during reload.
-      ::thread::send -head $tid [$obj set initcmd]
+      lappend send -head
+    }
+    set applied true
+    if {[info exists ::apm::blueprint_reload_receipts]} {
+      set key [list [self] $obj $tid]
+      # Check and record in the worker, so a failed initializer leaves no receipt.
+      set applied [{*}$send $tid [list apply {{receipts key script} {
+        if {[nsv_get $receipts $key previous] && $previous eq $script} {
+          return false
+        }
+        uplevel #0 $script
+        nsv_set $receipts $key $script
+        return true
+      }} $::apm::blueprint_reload_receipts $key $script]]
     } else {
-      ::thread::send $tid [$obj set initcmd]
+      {*}$send $tid $script
     }
     $obj set tid $tid
-    :log "+++ content of thread $obj ($tid) redefined"
+    if {$applied} {
+      :log "+++ content of thread $obj ($tid) redefined"
+    } else {
+      :log "+++ content of thread $obj ($tid) already applied in this blueprint reload"
+    }
   }
 }
 
