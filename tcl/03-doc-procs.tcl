@@ -431,13 +431,14 @@ ad_library {
     # Initialize dictionary with default values and update it with the
     # information from parsing the doc string.
     #
+    set script [:script_name -obj $obj $scope]
     set doc [dict create \
                  param "" \
                  protection public \
                  varargs_p false \
                  deprecated_p false \
                  warn_p false \
-                 script [::xo::api script_name -obj $obj $scope] \
+                 script $script \
                 ]
     set doc [dict replace $doc {*}[array get doc_elements]]
 
@@ -483,49 +484,51 @@ ad_library {
     #ns_log notice "elements = [array get elements]"
     nsv_set api_library_doc $file_index [array get elements]
 
-    set isNxClass [::xo::api scope_eval $scope \
-                       ::nsf::directdispatch ::$obj \
-                       ::nsf::methods::object::info::hastype ::nx::Class]
-    set isNxObject [::xo::api scope_eval $scope \
-                        ::nsf::directdispatch ::$obj \
-                        ::nsf::methods::object::info::hastype ::nx::Object]
-    if {$isNxClass} {
-      #
-      # nx classes
-      #
-      foreach protection {public protected private} {
-        foreach m [::nsf::dispatch $obj ::nsf::methods::class::info::methods \
-                       -path -callprotection $protection -type scripted] {
-          set docBlock [:get_doc_block \
-                            [::nsf::dispatch $obj ::nsf::methods::class::info::method body $m]]
-          ::xo::api update_method_doc \
-              -protection $protection \
-              -deprecated=false \
-              -debug=false \
-              $scope $obj \
-              inst $m $docBlock
-        }
-      }
+    # Read the method definitions in the owning interpreter as one operation.
+    # Publish the documentation here so a service thread only does introspection.
+    foreach {protection inst method body signature} [:nx_method_docs $scope $obj] {
+      :store_method_doc $protection false $scope $obj $inst $method \
+          $script [:get_doc_block $body] $signature
     }
-    if {$isNxObject} {
-      #
-      # nx objects
-      #
-      foreach protection {public protected private} {
-        foreach m [::nsf::dispatch $obj ::nsf::methods::object::info::methods \
-                       -callprotection $protection -type scripted] {
-          set docBlock [:get_doc_block \
-                            [::nsf::dispatch $obj ::nsf::methods::object::info::method body $m]]
-          ::xo::api update_method_doc \
-              -protection $protection \
-              -deprecated=false \
-              -debug=false \
-              $scope $obj \
-              "" $m $docBlock
-        }
-      }
-    }
+  }
 
+  # Send introspection as an apply command so it works in a worker still
+  # running the previous blueprint. Return defaults with their values since
+  # the argdefault query writes a variable in the introspecting interpreter.
+  set :method_signature {{obj inst method} {
+    if {[::apidoc::get_object_property $obj ${inst}methodtype $method] ne "scripted"} {
+      return [list {} {} {}]
+    }
+    set arguments [::apidoc::get_object_property $obj ${inst}args $method]
+    set defaults {}
+    foreach arg $arguments {
+      if {[::apidoc::get_object_property $obj ${inst}argdefault $method $arg value]} {
+        lappend defaults $arg $value
+      }
+    }
+    return [list $arguments $defaults [::apidoc::get_object_property $obj ${inst}methodparameter $method]]
+  }}
+
+  :object method nx_method_docs {scope obj} {
+    :scope_eval $scope ::apply {{obj signature} {
+      set result {}
+      foreach {kind inst type options} {
+        class  inst ::nx::Class  {-path}
+        object ""   ::nx::Object {}
+      } {
+        if {![::nsf::directdispatch $obj ::nsf::methods::object::info::hastype $type]} {
+          continue
+        }
+        foreach protection {public protected private} {
+          foreach method [::nsf::dispatch $obj ::nsf::methods::${kind}::info::methods \
+                              {*}$options -callprotection $protection -type scripted] {
+            set body [::nsf::dispatch $obj ::nsf::methods::${kind}::info::method body $method]
+            lappend result $protection $inst $method $body [::apply $signature $obj $inst $method]
+          }
+        }
+      }
+      return $result
+    }} $obj ${:method_signature}
   }
 
   :public object method update_method_doc {
@@ -536,13 +539,14 @@ ad_library {
     scope obj inst proc_name
     docString
   } {
-    #
-    # Obtain a doc-string for a method, convert it and add it to the
-    # proc-doc.
-    #
-    set methodType [::apidoc::get_object_property $obj ${inst}methodtype $proc_name]
-    set varargs_p [expr {$methodType eq "scripted"
-                         && "args" in [::apidoc::get_object_property $obj ${inst}args $proc_name]}]
+    set signature [:scope_eval $scope ::apply ${:method_signature} $obj $inst $proc_name]
+    :store_method_doc $protection $deprecated $scope $obj $inst $proc_name \
+        [:script_name -obj $obj $scope] $docString $signature
+  }
+
+  :object method store_method_doc {protection deprecated scope obj inst proc_name script docString signature} {
+    lassign $signature arguments defaults parameters
+    set varargs_p [expr {"args" in $arguments}]
 
     set doc [dict create \
                  param "" \
@@ -550,7 +554,7 @@ ad_library {
                  varargs_p $varargs_p \
                  deprecated_p $deprecated \
                  warn_p false \
-                 script [::xo::api script_name -obj $obj $scope] \
+                 script $script \
                  main "" \
                  flags "" \
                  switches0 "" \
@@ -562,46 +566,34 @@ ad_library {
       set doc [dict replace $doc {*}[array get doc_elements]]
     }
 
-    if {$methodType ne "scripted"} {
-      dict set doc default_values {}
-      dict set doc positionals {}
-    } else {
-      set defaults [list]
-      foreach a [::apidoc::get_object_property $obj ${inst}args $proc_name] {
-        if {[::apidoc::get_object_property $obj ${inst}argdefault $proc_name $a d]} {
-          lappend defaults $a $d
-        }
+    foreach def $parameters {
+      lassign $def f default
+      set pair [split [lindex $f 0 0] :]
+      lassign $pair flaggedName flags
+      if {[string index $flaggedName 0] eq "-"} {
+        set isFlag 1
+        set name [string range $flaggedName 1 end]
+      } else {
+        set isFlag 0
+        set name $flaggedName
       }
-
-      foreach def [::apidoc::get_object_property $obj ${inst}methodparameter $proc_name] {
-        lassign $def f default
-        set pair [split [lindex $f 0 0] :]
-        lassign $pair flaggedName flags
-        if {[string index $flaggedName 0] eq "-"} {
-          set isFlag 1
-          set name [string range $flaggedName 1 end]
-        } else {
-          set isFlag 0
-          set name $flaggedName
+      if {$isFlag} {
+        dict lappend doc switches0 $name
+        dict lappend doc flags $name [split $flags ,]
+        #:log "default_value $proc_name: $sw -> '[lindex $f 1]' <$pair/$f>"
+        if {$flags eq "switch" && $default eq ""} {
+          set default "false"
         }
-        if {$isFlag} {
-          dict lappend doc switches0 $name
-          dict lappend doc flags $name [split $flags ,]
-          #:log "default_value $proc_name: $sw -> '[lindex $f 1]' <$pair/$f>"
-          if {$flags eq "switch" && $default eq ""} {
-            set default "false"
-          }
-        } else {
-          dict lappend doc flags $name [split $flags ,]
-        }
-        #:log "default_value $proc_name: $sw -> 'default' <$pair/$f>"
-        if {[llength $def] > 1} {
-          lappend defaults $name $default
-        }
+      } else {
+        dict lappend doc flags $name [split $flags ,]
       }
-      dict set doc default_values $defaults
-      dict set doc positionals [::apidoc::get_object_property $obj ${inst}args $proc_name]
+      #:log "default_value $proc_name: $sw -> 'default' <$pair/$f>"
+      if {[llength $def] > 1} {
+        lappend defaults $name $default
+      }
     }
+    dict set doc default_values $defaults
+    dict set doc positionals $arguments
 
     # argument documentation finished
     set proc_index [::xo::api proc_index $scope $obj ${inst}proc $proc_name]
@@ -635,7 +627,7 @@ ad_library {
     #
     # Return the full object definition
     #
-    if {![nsf::is object $obj]} {
+    if {![:isobject $scope $obj]} {
       ns_log warning "[self] get_object_source: argument passed as obj is not an object: $obj"
       return ""
     }
