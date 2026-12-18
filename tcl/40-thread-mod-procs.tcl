@@ -198,7 +198,8 @@ Class create ::xotcl::THREAD \
 ad_proc -private ::xo::thread_shutdown {registry obj tid} {
   Stop a persistent worker after connection workers have drained. This Tcl
   callback must remain callable after its XOTcl controller or class has been
-  finalized. It uses only the shared registry and the Thread extension.
+  finalized. Join workers created as joinable so their exit handlers finish
+  before NaviServer runs its exit callbacks.
 
   @param registry shared thread registry used by the object's class
   @param obj fully qualified thread object name
@@ -210,8 +211,18 @@ ad_proc -private ::xo::thread_shutdown {registry obj tid} {
     return
   }
   nsv_set ${registry}::stopping $obj $tid
-  if {[::thread::exists $tid]} {
-    ::thread::release $tid
+  try {
+    if {[::thread::exists $tid]} {
+      ::thread::release $tid
+    }
+  } finally {
+    # A worker can leave Thread's list before its exit handler finishes.
+    # Older, already running workers have no joinable registration.
+    if {[nsv_exists ${registry}::joinable $obj]
+        && [nsv_get ${registry}::joinable $obj] eq $tid} {
+      ::thread::join $tid
+      nsv_unset ${registry}::joinable $obj
+    }
   }
 }
 
@@ -285,12 +296,15 @@ ad_proc -private ::xo::thread_shutdown {registry obj tid} {
         if {[ns_info shutdownpending]} {
           return -code error -errorcode {XOTCL THREAD SHUTDOWN} "cannot start thread [self] during shutdown"
         }
+        set createOptions {}
+        if {${:persistent}} {
+          lappend createOptions -joinable
+        }
         if {${:lightweight}} {
           :log "CREATE lightweight thread"
-          set tid [::thread::create -thin]
-        } else {
-          set tid [::thread::create]
+          lappend createOptions -thin
         }
+        set tid [::thread::create {*}$createOptions]
         if {${:persistent}} {
           :log "--created new persistent [self class] as $tid pid=[pid]"
         } else {
@@ -307,10 +321,16 @@ ad_proc -private ::xo::thread_shutdown {registry obj tid} {
         } on error {message options} {
           # Keep the registry empty so the next caller can retry.
           catch {::thread::release $tid}
+          if {${:persistent}} {
+            catch {::thread::join $tid}
+          }
           return -options $options $message
         }
 
         # Publish only after the worker has finished initializing.
+        if {${:persistent}} {
+          nsv_set [self class]::joinable [self] $tid
+        }
         nsv_set [self class] [self] $tid
         if {${:persistent}} {
           ns_atshutdown ::xo::thread_shutdown [self class] [self] $tid
