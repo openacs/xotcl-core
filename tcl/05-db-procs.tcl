@@ -1302,32 +1302,65 @@ namespace eval ::xo::db {
     }
   }
 
-  require ad_proc index {-table -col -expression -expression_name {-using ""} {-unique false}} {
+  require ad_proc index {-table -col -expression -expressions -expression_name {-using ""} {-unique false}} {
     Create the named-by-convention index if it is missing. Supply either
-    a column list or an expression.
+    a column list, a single expression, or a Tcl list of expressions.
+    Each item supplied with -expressions is parenthesized separately; SQL
+    commas inside an expression do not separate list items. For example:
+    <pre>
+    ::xo::db::require index -table my_tbl \
+        -expressions {{lower(a)} {coalesce(b, 'unknown')}} \
+        -expression_name lower_a_coalesce_b
+    </pre>
+    Existing -col and -expression calls retain their SQL and naming behavior.
+
     @param table Table to index.
-    @param col Comma-separated column list.
-    @param expression SQL expression to index.
-    @param expression_name Optional name component for an expression index.
+    @param col Comma-separated column list; mutually exclusive with expression and expressions.
+    @param expression Single SQL expression to index; mutually exclusive with col and expressions.
+    @param expressions Nonempty Tcl list of nonblank SQL expressions; mutually exclusive with col and expression.
+    @param expression_name Optional name component for a single or multiple expression index.
     @param using Optional index access method for PostgreSQL.
     @param unique Whether to create a unique index.
   } {
-    if {![info exists col] && ![info exists expression]} {
-      error "Neither col nor expression were provided"
+    set supplied_options {}
+    foreach option {col expression expressions} {
+      if {[info exists $option]} {
+        lappend supplied_options $option
+      }
     }
-    if { [info exists col] &&  [info exists expression]} {
-      error "Please provide either col or expression"
+    if {[llength $supplied_options] != 1} {
+      error "Please provide exactly one of col, expression, or expressions"
     }
 
     if {[info exists col]} {
       set colExpSQL $col
       regsub -all -- ", *" $col _ colExpName
-    } else {
+    } elseif {[info exists expression]} {
       set colExpSQL ($expression)
       if {[info exists expression_name]} {
         set colExpName $expression_name
       } else {
         regsub -all -- {[^[:alnum:]]} $expression "" colExpName
+      }
+    } else {
+      if {[llength $expressions] == 0} {
+        error "Please provide a nonempty list of expressions"
+      }
+      set sql_expressions {}
+      set name_parts {}
+      foreach expression $expressions {
+        if {[string trim $expression] eq ""} {
+          error "Index expressions must not be blank"
+        }
+        lappend sql_expressions ($expression)
+        regsub -all -- {[^[:alnum:]]} $expression "" name_part
+        lappend name_parts $name_part
+      }
+      set colExpSQL [join $sql_expressions ", "]
+      if {[info exists expression_name]} {
+        set colExpName $expression_name
+      } else {
+        set colExpName [join $name_parts _]
       }
     }
     set suffix [expr {$unique ? "un_idx" : "idx"}]
